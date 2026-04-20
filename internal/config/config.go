@@ -129,6 +129,7 @@ type QueueConfig struct {
 type OrderConfig struct {
 	PaymentExpireMinutes int `mapstructure:"payment_expire_minutes"`
 	MaxRefundDays        int `mapstructure:"max_refund_days"`
+	GuestOrderLookupMode string `mapstructure:"guest_order_lookup_mode"`
 }
 
 // EmailConfig 邮件服务配置

@@ -20,9 +20,6 @@ func (s *OrderService) buildOrderResult(input orderCreateParams) (*orderBuildRes
 	if input.IsGuest && input.GuestEmail == "" {
 		return nil, ErrGuestEmailRequired
 	}
-	if input.IsGuest && input.GuestPassword == "" {
-		return nil, ErrGuestPasswordRequired
-	}
 
 	mergedItems, err := mergeCreateOrderItems(input.Items)
 	if err != nil {

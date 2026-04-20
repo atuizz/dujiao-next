@@ -22,9 +22,12 @@ type OrderRepository interface {
 	GetByIDAndGuest(id uint, email, password string) (*models.Order, error)
 	GetByOrderNoAndGuest(orderNo, email, password string) (*models.Order, error)
 	GetAnyByOrderNoAndGuest(orderNo, email, password string) (*models.Order, error)
+	GetAnyGuestByOrderNo(orderNo string) (*models.Order, error)
+	GetGuestLookupByOrderNo(orderNo string) (*models.Order, error)
 	ListChildren(parentID uint) ([]models.Order, error)
 	ListByUser(filter OrderListFilter) ([]models.Order, int64, error)
 	ListByGuest(email, password string, page, pageSize int) ([]models.Order, int64, error)
+	ListByGuestEmail(email string, page, pageSize int) ([]models.Order, int64, error)
 	ListAdmin(filter OrderListFilter) ([]models.Order, int64, error)
 	UpdateStatus(id uint, status string, updates map[string]interface{}) error
 	CountOrderItemsByProduct(productID uint) (int64, error)
@@ -190,6 +193,21 @@ func (r *GormOrderRepository) GetAnyByOrderNoAndGuest(orderNo, email, password s
 	return &order, nil
 }
 
+// GetAnyGuestByOrderNo 按订单号查找游客订单（不限父/子），由上层决定是否需要校验密码
+func (r *GormOrderRepository) GetAnyGuestByOrderNo(orderNo string) (*models.Order, error) {
+	var order models.Order
+	query := r.db.Preload("Items").Preload("Fulfillment").Preload("Children", func(db *gorm.DB) *gorm.DB {
+		return db.Preload("Items").Preload("Fulfillment")
+	})
+	if err := query.Where("order_no = ? AND user_id = 0", orderNo).First(&order).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &order, nil
+}
+
 // GetByIDAndGuest 获取游客订单详情
 func (r *GormOrderRepository) GetByIDAndGuest(id uint, email, password string) (*models.Order, error) {
 	var order models.Order
@@ -221,6 +239,20 @@ func (r *GormOrderRepository) GetByOrderNoAndGuest(orderNo, email, password stri
 }
 
 // ListChildren 获取子订单列表
+func (r *GormOrderRepository) GetGuestLookupByOrderNo(orderNo string) (*models.Order, error) {
+	var order models.Order
+	query := r.withChildren(r.db.Preload("Items").Preload("Fulfillment"))
+	if err := query.
+		Where("order_no = ? AND user_id = 0 AND parent_id IS NULL", orderNo).
+		First(&order).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &order, nil
+}
+
 func (r *GormOrderRepository) ListChildren(parentID uint) ([]models.Order, error) {
 	var orders []models.Order
 	if parentID == 0 {
@@ -385,6 +417,27 @@ func (r *GormOrderRepository) ListByGuest(email, password string, page, pageSize
 }
 
 // CountPendingByUserID 统计用户待支付的父订单数量
+func (r *GormOrderRepository) ListByGuestEmail(email string, page, pageSize int) ([]models.Order, int64, error) {
+	var total int64
+	if err := r.db.Model(&models.Order{}).
+		Where("user_id = 0 AND guest_email = ? AND parent_id IS NULL", email).
+		Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	var orders []models.Order
+	query := r.withChildren(r.db.Preload("Items"))
+	if err := query.
+		Where("user_id = 0 AND guest_email = ? AND parent_id IS NULL", email).
+		Order("id desc").
+		Limit(pageSize).
+		Offset((page - 1) * pageSize).
+		Find(&orders).Error; err != nil {
+		return nil, 0, err
+	}
+	return orders, total, nil
+}
+
 func (r *GormOrderRepository) CountPendingByUserID(userID uint) (int64, error) {
 	if userID == 0 {
 		return 0, nil

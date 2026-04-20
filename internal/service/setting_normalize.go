@@ -24,6 +24,10 @@ const (
 	settingNavCustomItemsMaxCount        = 10
 	settingNavCustomItemTitleMaxRuneSize = 120
 	settingNavCustomItemURLMaxRuneSize   = 2000
+
+	settingSiteNoticePopupDismissHoursDefault = 24
+	settingSiteNoticePopupDismissHoursMin     = 1
+	settingSiteNoticePopupDismissHoursMax     = 720
 )
 
 // normalizeSettingValueByKey 按设置键执行归一化，避免非法值入库。
@@ -77,12 +81,48 @@ func normalizeSiteSetting(value map[string]interface{}) models.JSON {
 	normalized["footer_links"] = normalizeSiteFooterLinks(value["footer_links"])
 	normalized[constants.SettingFieldSiteCurrency] = normalizeSiteCurrency(value[constants.SettingFieldSiteCurrency])
 	normalized["template_mode"] = normalizeSiteTemplateMode(value["template_mode"])
+	normalized[constants.SettingFieldSiteNoticePopup] = normalizeSiteNoticePopup(value[constants.SettingFieldSiteNoticePopup])
 
 	if raw, ok := value["languages"]; ok {
 		normalized["languages"] = normalizeSiteLanguages(raw)
 	}
 
 	return normalized
+}
+
+func normalizeSiteNoticePopup(raw interface{}) map[string]interface{} {
+	result := map[string]interface{}{
+		constants.SettingFieldNoticePopupEnabled:     false,
+		constants.SettingFieldNoticePopupPostSlug:    "",
+		constants.SettingFieldNoticePopupShowOnce:    true,
+		constants.SettingFieldNoticePopupDismissHour: settingSiteNoticePopupDismissHoursDefault,
+	}
+
+	value, ok := raw.(map[string]interface{})
+	if !ok {
+		return result
+	}
+
+	result[constants.SettingFieldNoticePopupEnabled] = parseSettingBool(value[constants.SettingFieldNoticePopupEnabled])
+	result[constants.SettingFieldNoticePopupPostSlug] = normalizeSettingText(value[constants.SettingFieldNoticePopupPostSlug])
+	result[constants.SettingFieldNoticePopupShowOnce] = true
+	if rawShowOnce, exists := value[constants.SettingFieldNoticePopupShowOnce]; exists {
+		result[constants.SettingFieldNoticePopupShowOnce] = parseSettingBool(rawShowOnce)
+	}
+
+	dismissHours := settingSiteNoticePopupDismissHoursDefault
+	if parsed, err := parseSettingInt(value[constants.SettingFieldNoticePopupDismissHour]); err == nil {
+		dismissHours = parsed
+	}
+	if dismissHours < settingSiteNoticePopupDismissHoursMin {
+		dismissHours = settingSiteNoticePopupDismissHoursMin
+	}
+	if dismissHours > settingSiteNoticePopupDismissHoursMax {
+		dismissHours = settingSiteNoticePopupDismissHoursMax
+	}
+	result[constants.SettingFieldNoticePopupDismissHour] = dismissHours
+
+	return result
 }
 
 func normalizeSiteScripts(raw interface{}) []interface{} {
@@ -331,6 +371,9 @@ func normalizeSiteTemplateMode(raw interface{}) string {
 	mode := normalizeSettingText(raw)
 	if mode == "list" {
 		return "list"
+	}
+	if mode == "tokyo" {
+		return "tokyo"
 	}
 	return "card"
 }

@@ -92,6 +92,8 @@ var (
 	ErrGuestOrderNotFound                  = errors.New("guest order not found")
 	ErrGuestEmailRequired                  = errors.New("guest email required")
 	ErrGuestPasswordRequired               = errors.New("guest password required")
+	ErrGuestOrderPasswordRequired          = errors.New("guest order password required")
+	ErrGuestOrderPasswordInvalid           = errors.New("guest order password invalid")
 	ErrGuestCouponNotAllowed               = errors.New("guest coupon not allowed")
 	ErrFulfillmentInvalid                  = errors.New("fulfillment invalid")
 	ErrFulfillmentExists                   = errors.New("fulfillment exists")

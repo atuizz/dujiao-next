@@ -503,6 +503,49 @@ func TestGetOrderConfigFallsBackToConfigWhenMissing(t *testing.T) {
 	if cfg.MaxRefundDays != DefaultOrderConfig().MaxRefundDays {
 		t.Fatalf("unexpected default max_refund_days: %d", cfg.MaxRefundDays)
 	}
+	if cfg.GuestOrderLookupMode != DefaultOrderConfig().GuestOrderLookupMode {
+		t.Fatalf("unexpected default guest_order_lookup_mode: %s", cfg.GuestOrderLookupMode)
+	}
+}
+
+func TestUpdateOrderGuestLookupModeNormalized(t *testing.T) {
+	repo := newMockSettingRepo()
+	svc := NewSettingService(repo)
+
+	result, err := svc.Update(constants.SettingKeyOrderConfig, map[string]interface{}{
+		orderConfigFieldGuestOrderLookupMode: OrderGuestLookupModeOrderNo,
+	})
+	if err != nil {
+		t.Fatalf("update guest lookup mode failed: %v", err)
+	}
+	if got := normalizeSettingText(result[orderConfigFieldGuestOrderLookupMode]); got != OrderGuestLookupModeOrderNo {
+		t.Fatalf("unexpected guest lookup mode: %s", got)
+	}
+
+	result, err = svc.Update(constants.SettingKeyOrderConfig, map[string]interface{}{
+		orderConfigFieldGuestOrderLookupMode: "invalid",
+	})
+	if err != nil {
+		t.Fatalf("update guest lookup mode failed: %v", err)
+	}
+	if got := normalizeSettingText(result[orderConfigFieldGuestOrderLookupMode]); got != OrderGuestLookupModeEmailOrOrderNo {
+		t.Fatalf("unexpected fallback guest lookup mode: %s", got)
+	}
+}
+
+func TestGetGuestOrderLookupModeFallsBackToConfigOrder(t *testing.T) {
+	repo := newMockSettingRepo()
+	svc := NewSettingService(repo, config.OrderConfig{
+		GuestOrderLookupMode: OrderGuestLookupModeOrderNo,
+	})
+
+	mode, err := svc.GetGuestOrderLookupMode("")
+	if err != nil {
+		t.Fatalf("get guest order lookup mode failed: %v", err)
+	}
+	if mode != OrderGuestLookupModeOrderNo {
+		t.Fatalf("unexpected guest order lookup mode: %s", mode)
+	}
 }
 
 func TestUpdateSiteSettingNormalizedScriptsLimit(t *testing.T) {

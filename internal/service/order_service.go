@@ -191,9 +191,6 @@ func (s *OrderService) CreateGuestOrder(input CreateGuestOrderInput) (*models.Or
 		return nil, err
 	}
 	password := strings.TrimSpace(input.OrderPassword)
-	if password == "" {
-		return nil, ErrGuestPasswordRequired
-	}
 	locale := strings.TrimSpace(input.Locale)
 	return s.createOrder(orderCreateParams{
 		UserID:              0,
@@ -394,9 +391,6 @@ func (s *OrderService) createOrder(input orderCreateParams) (*models.Order, erro
 	}
 	if input.IsGuest && input.GuestEmail == "" {
 		return nil, ErrGuestEmailRequired
-	}
-	if input.IsGuest && input.GuestPassword == "" {
-		return nil, ErrGuestPasswordRequired
 	}
 
 	expireMinutes := s.resolveExpireMinutes()

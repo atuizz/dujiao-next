@@ -104,11 +104,18 @@ func (h *Handler) GetConfig(c *gin.Context) {
 	defaults := map[string]interface{}{
 		"languages":                        append([]string(nil), constants.SupportedLocales...),
 		constants.SettingFieldSiteCurrency: constants.SiteCurrencyDefault,
+		"guest_order_lookup_mode":         service.OrderGuestLookupModeEmailOrOrderNo,
 		"contact": map[string]interface{}{
 			"telegram": "https://t.me/dujiaoka",
 			"whatsapp": "https://wa.me/1234567890",
 		},
 		"scripts": make([]interface{}, 0),
+		constants.SettingFieldSiteNoticePopup: map[string]interface{}{
+			constants.SettingFieldNoticePopupEnabled:     false,
+			constants.SettingFieldNoticePopupPostSlug:    "",
+			constants.SettingFieldNoticePopupShowOnce:    true,
+			constants.SettingFieldNoticePopupDismissHour: 24,
+		},
 	}
 
 	var cached map[string]interface{}
@@ -123,6 +130,29 @@ func (h *Handler) GetConfig(c *gin.Context) {
 	if err != nil {
 		shared.RespondError(c, response.CodeInternal, "error.config_fetch_failed", err)
 		return
+	}
+
+	if popupRaw, ok := data[constants.SettingFieldSiteNoticePopup].(map[string]interface{}); ok {
+		popupEnabled := false
+		if rawEnabled, exists := popupRaw[constants.SettingFieldNoticePopupEnabled]; exists {
+			switch value := rawEnabled.(type) {
+			case bool:
+				popupEnabled = value
+			case float64:
+				popupEnabled = value != 0
+			case string:
+				popupEnabled = strings.EqualFold(strings.TrimSpace(value), "true") || strings.TrimSpace(value) == "1"
+			}
+		}
+
+		postSlug, _ := popupRaw[constants.SettingFieldNoticePopupPostSlug].(string)
+		postSlug = strings.TrimSpace(postSlug)
+		if popupEnabled && postSlug != "" && h.PostService != nil {
+			post, postErr := h.PostService.GetPublicBySlug(postSlug)
+			if postErr == nil && post != nil && post.Type == constants.PostTypeNotice {
+				data["notice_popup_post"] = dto.NewPostResp(post)
+			}
+		}
 	}
 
 	publicChannels, err := h.PaymentService.GetAvailableChannels(service.AvailablePaymentChannelFilter{
@@ -143,6 +173,12 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		if h.SettingService.GetWalletOnlyPayment() {
 			data["wallet_only_payment"] = true
 		}
+		guestOrderLookupMode, lookupErr := h.SettingService.GetGuestOrderLookupMode(service.OrderGuestLookupModeEmailOrOrderNo)
+		if lookupErr != nil {
+			shared.RespondError(c, response.CodeInternal, "error.config_fetch_failed", lookupErr)
+			return
+		}
+		data["guest_order_lookup_mode"] = guestOrderLookupMode
 	}
 
 	if h.CaptchaService != nil {
@@ -688,7 +724,7 @@ func (h *Handler) GetCategories(c *gin.Context) {
 // CreateGuestOrderRequest 游客下单请求
 type CreateGuestOrderRequest struct {
 	Email               string                       `json:"email" binding:"required"`
-	OrderPassword       string                       `json:"order_password" binding:"required"`
+	OrderPassword       string                       `json:"order_password"`
 	Items               []OrderItemRequest           `json:"items" binding:"required"`
 	CouponCode          string                       `json:"coupon_code"`
 	AffiliateCode       string                       `json:"affiliate_code"`
@@ -754,7 +790,7 @@ func (h *Handler) CreateGuestOrder(c *gin.Context) {
 // CreateGuestOrderAndPayRequest 游客创建订单并发起支付请求
 type CreateGuestOrderAndPayRequest struct {
 	Email               string                       `json:"email" binding:"required"`
-	OrderPassword       string                       `json:"order_password" binding:"required"`
+	OrderPassword       string                       `json:"order_password"`
 	Items               []OrderItemRequest           `json:"items" binding:"required"`
 	CouponCode          string                       `json:"coupon_code"`
 	AffiliateCode       string                       `json:"affiliate_code"`
@@ -898,31 +934,42 @@ func (h *Handler) PreviewGuestOrder(c *gin.Context) {
 // ListGuestOrders 获取游客订单列表
 func (h *Handler) ListGuestOrders(c *gin.Context) {
 	email := strings.TrimSpace(c.Query("email"))
-	password := strings.TrimSpace(c.Query("order_password"))
 	orderNo := strings.TrimSpace(c.Query("order_no"))
-	if email == "" {
-		shared.RespondError(c, response.CodeBadRequest, "error.guest_email_required", nil)
+
+	lookupMode := service.OrderGuestLookupModeEmailOrOrderNo
+	if h.SettingService != nil {
+		var err error
+		lookupMode, err = h.SettingService.GetGuestOrderLookupMode(service.OrderGuestLookupModeEmailOrOrderNo)
+		if err != nil {
+			shared.RespondError(c, response.CodeInternal, "error.order_fetch_failed", err)
+			return
+		}
+	}
+	emailLookupEnabled := lookupMode == service.OrderGuestLookupModeEmailOrOrderNo
+
+	if email == "" && orderNo == "" {
+		shared.RespondError(c, response.CodeBadRequest, "error.guest_order_lookup_query_required", nil)
 		return
 	}
-	if password == "" {
-		shared.RespondError(c, response.CodeBadRequest, "error.guest_password_required", nil)
+	if email != "" && !emailLookupEnabled && orderNo == "" {
+		shared.RespondError(c, response.CodeBadRequest, "error.guest_email_lookup_disabled", nil)
 		return
 	}
 
 	if orderNo != "" {
-		order, err := h.OrderService.GetOrderByGuestOrderNo(orderNo, email, password)
+		order, err := h.OrderRepo.GetGuestLookupByOrderNo(orderNo)
 		if err != nil {
-			if errors.Is(err, service.ErrGuestOrderNotFound) {
-				pagination := response.Pagination{
-					Page:      1,
-					PageSize:  1,
-					Total:     0,
-					TotalPage: 1,
-				}
-				response.SuccessWithPage(c, []models.Order{}, pagination)
-				return
-			}
 			shared.RespondError(c, response.CodeInternal, "error.order_fetch_failed", err)
+			return
+		}
+		if order == nil {
+			pagination := response.Pagination{
+				Page:      1,
+				PageSize:  1,
+				Total:     0,
+				TotalPage: 1,
+			}
+			response.SuccessWithPage(c, []models.Order{}, pagination)
 			return
 		}
 		pagination := response.Pagination{
@@ -939,7 +986,7 @@ func (h *Handler) ListGuestOrders(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
 	page, pageSize = shared.NormalizePagination(page, pageSize)
 
-	orders, total, err := h.OrderService.ListOrdersByGuest(email, password, page, pageSize)
+	orders, total, err := h.OrderRepo.ListByGuestEmail(email, page, pageSize)
 	if err != nil {
 		shared.RespondError(c, response.CodeInternal, "error.order_fetch_failed", err)
 		return
@@ -950,28 +997,19 @@ func (h *Handler) ListGuestOrders(c *gin.Context) {
 
 // GetGuestOrderByOrderNo 按订单号获取游客订单详情
 func (h *Handler) GetGuestOrderByOrderNo(c *gin.Context) {
-	email := strings.TrimSpace(c.Query("email"))
 	password := strings.TrimSpace(c.Query("order_password"))
-	if email == "" {
-		shared.RespondError(c, response.CodeBadRequest, "error.guest_email_required", nil)
-		return
-	}
-	if password == "" {
-		shared.RespondError(c, response.CodeBadRequest, "error.guest_password_required", nil)
-		return
-	}
 	orderNo := strings.TrimSpace(c.Param("order_no"))
 	if orderNo == "" {
 		shared.RespondError(c, response.CodeBadRequest, "error.order_item_invalid", nil)
 		return
 	}
-	order, err := h.OrderService.GetOrderByGuestOrderNo(orderNo, email, password)
+	order, err := h.OrderService.GetGuestOrderByOrderNo(orderNo)
 	if err != nil {
-		if errors.Is(err, service.ErrGuestOrderNotFound) {
-			shared.RespondError(c, response.CodeNotFound, "error.guest_order_not_found", nil)
-			return
-		}
-		shared.RespondError(c, response.CodeInternal, "error.order_fetch_failed", err)
+		respondGuestOrderAccessError(c, err)
+		return
+	}
+	if err := h.OrderService.EnsureGuestOrderPassword(order, password); err != nil {
+		respondGuestOrderAccessError(c, err)
 		return
 	}
 	orderDetail := dto.NewOrderDetailTruncated(order)
@@ -983,24 +1021,19 @@ func (h *Handler) GetGuestOrderByOrderNo(c *gin.Context) {
 // DownloadGuestFulfillment 下载订单交付内容（游客）
 // 支持父订单或子订单的 order_no
 func (h *Handler) DownloadGuestFulfillment(c *gin.Context) {
-	email := strings.TrimSpace(c.Query("email"))
 	password := strings.TrimSpace(c.Query("order_password"))
-	if email == "" || password == "" {
-		shared.RespondError(c, response.CodeBadRequest, "error.guest_email_required", nil)
-		return
-	}
 	orderNo := strings.TrimSpace(c.Param("order_no"))
 	if orderNo == "" {
 		shared.RespondError(c, response.CodeBadRequest, "error.order_item_invalid", nil)
 		return
 	}
-	order, err := h.OrderRepo.GetAnyByOrderNoAndGuest(orderNo, email, password)
+	order, err := h.OrderService.GetAnyGuestOrderByOrderNo(orderNo)
 	if err != nil {
-		shared.RespondError(c, response.CodeInternal, "error.order_fetch_failed", err)
+		respondGuestOrderAccessError(c, err)
 		return
 	}
-	if order == nil {
-		shared.RespondError(c, response.CodeNotFound, "error.guest_order_not_found", nil)
+	if err := h.OrderService.EnsureGuestOrderPassword(order, password); err != nil {
+		respondGuestOrderAccessError(c, err)
 		return
 	}
 	respondFulfillmentDownload(c, order)
@@ -1008,15 +1041,13 @@ func (h *Handler) DownloadGuestFulfillment(c *gin.Context) {
 
 // CreateGuestPaymentRequest 游客发起支付请求
 type CreateGuestPaymentRequest struct {
-	Email         string `json:"email" binding:"required"`
-	OrderPassword string `json:"order_password" binding:"required"`
+	OrderPassword string `json:"order_password"`
 	OrderNo       string `json:"order_no" binding:"required"`
 	ChannelID     uint   `json:"channel_id" binding:"required"`
 }
 
 type LatestGuestPaymentQuery struct {
-	Email         string `form:"email" binding:"required"`
-	OrderPassword string `form:"order_password" binding:"required"`
+	OrderPassword string `form:"order_password"`
 	OrderNo       string `form:"order_no" binding:"required"`
 }
 
@@ -1027,23 +1058,14 @@ func (h *Handler) CreateGuestPayment(c *gin.Context) {
 		shared.RespondBindError(c, err)
 		return
 	}
-	email := strings.TrimSpace(req.Email)
 	password := strings.TrimSpace(req.OrderPassword)
-	if email == "" {
-		shared.RespondError(c, response.CodeBadRequest, "error.guest_email_required", nil)
-		return
-	}
-	if password == "" {
-		shared.RespondError(c, response.CodeBadRequest, "error.guest_password_required", nil)
-		return
-	}
-	guestOrder, err := h.OrderService.GetOrderByGuestOrderNo(req.OrderNo, email, password)
+	guestOrder, err := h.OrderService.GetGuestOrderByOrderNo(req.OrderNo)
 	if err != nil {
-		if errors.Is(err, service.ErrGuestOrderNotFound) {
-			shared.RespondError(c, response.CodeNotFound, "error.guest_order_not_found", nil)
-			return
-		}
-		shared.RespondError(c, response.CodeInternal, "error.order_fetch_failed", err)
+		respondGuestOrderAccessError(c, err)
+		return
+	}
+	if err := h.OrderService.EnsureGuestOrderPassword(guestOrder, password); err != nil {
+		respondGuestOrderAccessError(c, err)
 		return
 	}
 	result, err := h.PaymentService.CreatePayment(service.CreatePaymentInput{
@@ -1062,8 +1084,7 @@ func (h *Handler) CreateGuestPayment(c *gin.Context) {
 
 // CaptureGuestPaymentRequest 游客捕获支付请求。
 type CaptureGuestPaymentRequest struct {
-	Email         string `json:"email" binding:"required"`
-	OrderPassword string `json:"order_password" binding:"required"`
+	OrderPassword string `json:"order_password"`
 }
 
 // CaptureGuestPayment 游客捕获支付。
@@ -1078,16 +1099,7 @@ func (h *Handler) CaptureGuestPayment(c *gin.Context) {
 		shared.RespondBindError(c, err)
 		return
 	}
-	email := strings.TrimSpace(req.Email)
 	password := strings.TrimSpace(req.OrderPassword)
-	if email == "" {
-		shared.RespondError(c, response.CodeBadRequest, "error.guest_email_required", nil)
-		return
-	}
-	if password == "" {
-		shared.RespondError(c, response.CodeBadRequest, "error.guest_password_required", nil)
-		return
-	}
 
 	payment, err := h.PaymentService.GetPayment(paymentID)
 	if err != nil {
@@ -1098,12 +1110,13 @@ func (h *Handler) CaptureGuestPayment(c *gin.Context) {
 		shared.RespondError(c, response.CodeInternal, "error.payment_fetch_failed", err)
 		return
 	}
-	if _, err := h.OrderService.GetOrderByGuest(payment.OrderID, email, password); err != nil {
-		if errors.Is(err, service.ErrGuestOrderNotFound) {
-			shared.RespondError(c, response.CodeNotFound, "error.guest_order_not_found", nil)
-			return
-		}
-		shared.RespondError(c, response.CodeInternal, "error.order_fetch_failed", err)
+	order, err := h.OrderService.GetGuestOrderByID(payment.OrderID)
+	if err != nil {
+		respondGuestOrderAccessError(c, err)
+		return
+	}
+	if err := h.OrderService.EnsureGuestOrderPassword(order, password); err != nil {
+		respondGuestOrderAccessError(c, err)
 		return
 	}
 
@@ -1128,24 +1141,15 @@ func (h *Handler) GetGuestLatestPayment(c *gin.Context) {
 		shared.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
 		return
 	}
-	email := strings.TrimSpace(query.Email)
 	password := strings.TrimSpace(query.OrderPassword)
-	if email == "" {
-		shared.RespondError(c, response.CodeBadRequest, "error.guest_email_required", nil)
-		return
-	}
-	if password == "" {
-		shared.RespondError(c, response.CodeBadRequest, "error.guest_password_required", nil)
-		return
-	}
 
-	order, err := h.OrderService.GetOrderByGuestOrderNo(query.OrderNo, email, password)
+	order, err := h.OrderService.GetGuestOrderByOrderNo(query.OrderNo)
 	if err != nil {
-		if errors.Is(err, service.ErrGuestOrderNotFound) {
-			shared.RespondError(c, response.CodeNotFound, "error.guest_order_not_found", nil)
-			return
-		}
-		shared.RespondError(c, response.CodeInternal, "error.order_fetch_failed", err)
+		respondGuestOrderAccessError(c, err)
+		return
+	}
+	if err := h.OrderService.EnsureGuestOrderPassword(order, password); err != nil {
+		respondGuestOrderAccessError(c, err)
 		return
 	}
 	if order.ParentID != nil {
@@ -1172,4 +1176,17 @@ func (h *Handler) GetGuestLatestPayment(c *gin.Context) {
 	}
 
 	response.Success(c, dto.NewLatestPaymentResp(payment, order.OrderNo))
+}
+
+func respondGuestOrderAccessError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, service.ErrGuestOrderNotFound):
+		shared.RespondError(c, response.CodeNotFound, "error.guest_order_not_found", nil)
+	case errors.Is(err, service.ErrGuestOrderPasswordRequired):
+		shared.RespondError(c, response.CodeUnauthorized, "error.guest_order_password_required", nil)
+	case errors.Is(err, service.ErrGuestOrderPasswordInvalid):
+		shared.RespondError(c, response.CodeUnauthorized, "error.guest_order_password_invalid", nil)
+	default:
+		shared.RespondError(c, response.CodeInternal, "error.order_fetch_failed", err)
+	}
 }

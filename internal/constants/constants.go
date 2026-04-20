@@ -407,6 +407,11 @@ const (
 	SettingKeyTelegramBotRuntimeStatus = "telegram_bot_runtime_status"
 	SettingKeyOrderEmailTemplateConfig = "order_email_template_config"
 	SettingFieldSiteCurrency           = "currency"
+	SettingFieldSiteNoticePopup        = "notice_popup"
+	SettingFieldNoticePopupEnabled     = "enabled"
+	SettingFieldNoticePopupPostSlug    = "post_slug"
+	SettingFieldNoticePopupShowOnce    = "show_once"
+	SettingFieldNoticePopupDismissHour = "dismiss_hours"
 	SettingFieldPaymentExpireMinutes   = "payment_expire_minutes"
 
 	SettingKeyNavConfig = "nav_config"

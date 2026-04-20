@@ -305,6 +305,90 @@ func (s *OrderService) GetOrderByGuestOrderNo(orderNo, email, password string) (
 	return order, nil
 }
 
+// GetGuestOrderByOrderNo 按订单号获取游客订单详情，由上层决定是否需要校验订单密码
+func (s *OrderService) GetGuestOrderByOrderNo(orderNo string) (*models.Order, error) {
+	orderNo = strings.TrimSpace(orderNo)
+	if orderNo == "" {
+		return nil, ErrGuestOrderNotFound
+	}
+	order, err := s.orderRepo.GetGuestLookupByOrderNo(orderNo)
+	if err != nil {
+		return nil, ErrOrderFetchFailed
+	}
+	if order == nil {
+		return nil, ErrGuestOrderNotFound
+	}
+	if err := s.ensureOrderCanceledIfExpired(order); err != nil {
+		return nil, ErrOrderUpdateFailed
+	}
+	if err := s.ensureOrderRefundStatusSynced(order); err != nil {
+		return nil, ErrOrderUpdateFailed
+	}
+	fillOrderItemsFromChildren(order)
+	return order, nil
+}
+
+// GetAnyGuestOrderByOrderNo 按订单号获取游客订单（不区分父/子），由上层决定是否需要校验订单密码
+func (s *OrderService) GetAnyGuestOrderByOrderNo(orderNo string) (*models.Order, error) {
+	orderNo = strings.TrimSpace(orderNo)
+	if orderNo == "" {
+		return nil, ErrGuestOrderNotFound
+	}
+	order, err := s.orderRepo.GetAnyGuestByOrderNo(orderNo)
+	if err != nil {
+		return nil, ErrOrderFetchFailed
+	}
+	if order == nil {
+		return nil, ErrGuestOrderNotFound
+	}
+	if err := s.ensureOrderCanceledIfExpired(order); err != nil {
+		return nil, ErrOrderUpdateFailed
+	}
+	if err := s.ensureOrderRefundStatusSynced(order); err != nil {
+		return nil, ErrOrderUpdateFailed
+	}
+	fillOrderItemsFromChildren(order)
+	return order, nil
+}
+
+// GetGuestOrderByID 按 ID 获取游客订单，由上层决定是否需要校验订单密码
+func (s *OrderService) GetGuestOrderByID(orderID uint) (*models.Order, error) {
+	order, err := s.orderRepo.GetByID(orderID)
+	if err != nil {
+		return nil, ErrOrderFetchFailed
+	}
+	if order == nil || order.UserID != 0 {
+		return nil, ErrGuestOrderNotFound
+	}
+	if err := s.ensureOrderCanceledIfExpired(order); err != nil {
+		return nil, ErrOrderUpdateFailed
+	}
+	if err := s.ensureOrderRefundStatusSynced(order); err != nil {
+		return nil, ErrOrderUpdateFailed
+	}
+	fillOrderItemsFromChildren(order)
+	return order, nil
+}
+
+// EnsureGuestOrderPassword 根据订单是否设置查询密码判断是否允许访问
+func (s *OrderService) EnsureGuestOrderPassword(order *models.Order, orderPassword string) error {
+	if order == nil || order.UserID != 0 {
+		return ErrGuestOrderNotFound
+	}
+	expectedPassword := strings.TrimSpace(order.GuestPassword)
+	if expectedPassword == "" {
+		return nil
+	}
+	providedPassword := strings.TrimSpace(orderPassword)
+	if providedPassword == "" {
+		return ErrGuestOrderPasswordRequired
+	}
+	if providedPassword != expectedPassword {
+		return ErrGuestOrderPasswordInvalid
+	}
+	return nil
+}
+
 // ListOrdersByUser 获取订单列表
 func (s *OrderService) ListOrdersByUser(filter repository.OrderListFilter) ([]models.Order, int64, error) {
 	if filter.UserID == 0 {

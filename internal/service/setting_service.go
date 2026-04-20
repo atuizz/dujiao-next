@@ -14,6 +14,7 @@ import (
 const (
 	orderConfigFieldPaymentExpireMinutes = "payment_expire_minutes"
 	orderConfigFieldMaxRefundDays        = "max_refund_days"
+	orderConfigFieldGuestOrderLookupMode = "guest_order_lookup_mode"
 
 	orderPaymentExpireMinutesDefault = 15
 	orderPaymentExpireMinutesMin     = 1
@@ -24,10 +25,16 @@ const (
 	orderRefundMaxDaysMax     = 3650
 )
 
+const (
+	OrderGuestLookupModeOrderNo        = "order_no"
+	OrderGuestLookupModeEmailOrOrderNo = "email_or_order_no"
+)
+
 // OrderConfig 订单配置。
 type OrderConfig struct {
 	PaymentExpireMinutes int `json:"payment_expire_minutes"`
 	MaxRefundDays        int `json:"max_refund_days"`
+	GuestOrderLookupMode string `json:"guest_order_lookup_mode"`
 }
 
 // OrderRefundConfig 订单退款配置。
@@ -108,6 +115,7 @@ func DefaultOrderConfig() OrderConfig {
 	return OrderConfig{
 		PaymentExpireMinutes: orderPaymentExpireMinutesDefault,
 		MaxRefundDays:        orderRefundMaxDaysDefault,
+		GuestOrderLookupMode: OrderGuestLookupModeEmailOrOrderNo,
 	}
 }
 
@@ -125,7 +133,20 @@ func NormalizeOrderConfig(cfg OrderConfig) OrderConfig {
 	if cfg.MaxRefundDays > orderRefundMaxDaysMax {
 		cfg.MaxRefundDays = orderRefundMaxDaysMax
 	}
+	cfg.GuestOrderLookupMode = NormalizeGuestOrderLookupMode(cfg.GuestOrderLookupMode)
 	return cfg
+}
+
+// NormalizeGuestOrderLookupMode 归一化游客查单模式。
+func NormalizeGuestOrderLookupMode(raw string) string {
+	switch strings.TrimSpace(strings.ToLower(raw)) {
+	case OrderGuestLookupModeOrderNo:
+		return OrderGuestLookupModeOrderNo
+	case OrderGuestLookupModeEmailOrOrderNo, "":
+		return OrderGuestLookupModeEmailOrOrderNo
+	default:
+		return OrderGuestLookupModeEmailOrOrderNo
+	}
 }
 
 // DefaultOrderRefundConfig 默认订单退款配置。
@@ -156,6 +177,9 @@ func orderConfigFromJSON(raw models.JSON, fallback OrderConfig) OrderConfig {
 	if parsed, err := parseSettingInt(raw[orderConfigFieldMaxRefundDays]); err == nil {
 		result.MaxRefundDays = parsed
 	}
+	if value := normalizeSettingText(raw[orderConfigFieldGuestOrderLookupMode]); value != "" {
+		result.GuestOrderLookupMode = value
+	}
 	return NormalizeOrderConfig(result)
 }
 
@@ -180,6 +204,9 @@ func defaultOrderConfigWithFallback(defaultCfg config.OrderConfig, serviceDefaul
 		if serviceDefault.MaxRefundDays >= orderRefundMaxDaysMin && serviceDefault.MaxRefundDays <= orderRefundMaxDaysMax {
 			cfg.MaxRefundDays = serviceDefault.MaxRefundDays
 		}
+		if serviceDefault.GuestOrderLookupMode != "" {
+			cfg.GuestOrderLookupMode = serviceDefault.GuestOrderLookupMode
+		}
 	}
 	if defaultCfg.PaymentExpireMinutes > 0 {
 		cfg.PaymentExpireMinutes = defaultCfg.PaymentExpireMinutes
@@ -187,6 +214,9 @@ func defaultOrderConfigWithFallback(defaultCfg config.OrderConfig, serviceDefaul
 	// 0 表示不限制，仅当显式传入正数时覆盖服务默认值（服务默认值可由 config.yaml 提供 0）。
 	if defaultCfg.MaxRefundDays > 0 {
 		cfg.MaxRefundDays = defaultCfg.MaxRefundDays
+	}
+	if defaultCfg.GuestOrderLookupMode != "" {
+		cfg.GuestOrderLookupMode = defaultCfg.GuestOrderLookupMode
 	}
 	return NormalizeOrderConfig(cfg)
 }
@@ -258,6 +288,19 @@ func (s *SettingService) GetOrderPaymentExpireMinutes(defaultValue int) (int, er
 		return fallback, err
 	}
 	return cfg.PaymentExpireMinutes, nil
+}
+
+// GetGuestOrderLookupMode 获取游客订单列表查询模式。
+func (s *SettingService) GetGuestOrderLookupMode(defaultValue string) (string, error) {
+	fallbackCfg := config.OrderConfig{}
+	if strings.TrimSpace(defaultValue) != "" {
+		fallbackCfg.GuestOrderLookupMode = NormalizeGuestOrderLookupMode(defaultValue)
+	}
+	cfg, err := s.GetOrderConfig(fallbackCfg)
+	if err != nil {
+		return NormalizeGuestOrderLookupMode(defaultValue), err
+	}
+	return cfg.GuestOrderLookupMode, nil
 }
 
 // GetRegistrationEnabled 获取注册开关
